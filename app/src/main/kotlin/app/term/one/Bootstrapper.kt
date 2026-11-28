@@ -45,8 +45,8 @@ class Bootstrapper(private val context: Context, private val paths: TermPaths) {
         val config = loadConfig()
         // Debug builds use the small TermBoot archive, release builds use TP.
         // term.properties can force one of them: bootstrap=boot or bootstrap=tp.
-        val source = config.getProperty("bootstrap")?.trim()?.lowercase()
-            ?: if (BuildConfig.DEBUG) "boot" else "tp"
+        // TermBoot (busybox) is the bootstrap of every build; packages come from the TP repository.
+        val source = config.getProperty("bootstrap")?.trim()?.lowercase() ?: "boot"
         val url = config.getProperty("bootstrap-url")?.trim()?.takeIf { it.isNotEmpty() }
             ?: if (source == "boot") {
                 "$BOOT_BASE/termboot-$arch.zip"

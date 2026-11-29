@@ -48,6 +48,7 @@ abstract class BuildCliTask @Inject constructor(
             commandLine(
                 "cargo", "ndk",
                 "-t", "arm64-v8a",
+                "-t", "armeabi-v7a",
                 "-t", "x86_64",
                 "-P", "26",
                 "build", "--release"
@@ -56,7 +57,11 @@ abstract class BuildCliTask @Inject constructor(
 
         val out = outputDir.get().asFile
         out.deleteRecursively()
-        val triples = listOf("aarch64-linux-android" to "arm64-v8a", "x86_64-linux-android" to "x86_64")
+        val triples = listOf(
+           "aarch64-linux-android" to "arm64-v8a",
+           "armv7-linux-androideabi" to "armeabi-v7a",
+           "x86_64-linux-android" to "x86_64"
+        )
         for ((triple, abi) in triples) {
             val binary = File(target, "$triple/release/termcli")
             check(binary.isFile) { "cargo did not produce $binary" }
@@ -80,7 +85,7 @@ android {
         versionName = "0.1.7"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
 
@@ -159,7 +164,7 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.con
 // install its base system, so the build stops early with a clear message.
 tasks.named("preBuild") {
     doFirst {
-        val missing = listOf("arm64-v8a", "x86_64")
+        val missing = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
             .flatMap { abi -> listOf("busybox", "applets.txt").map { name -> file("src/main/assets/boot/$abi/$name") } }
             .filter { !it.isFile }
         if (missing.isNotEmpty()) {

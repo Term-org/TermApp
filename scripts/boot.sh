@@ -16,7 +16,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 toml="$root/boot.toml"
 assets="$root/app/src/main/assets/boot"
 repo="Term-org/TermBoot"
-files=(busybox-aarch64 applets-aarch64.txt busybox-x86_64 applets-x86_64.txt)
+files=(busybox-aarch64 applets-aarch64.txt busybox-arm applets-arm.txt busybox-x86_64 applets-x86_64.txt)
 
 download() {
     local tag="$1" name="$2" dest="$3"
@@ -28,6 +28,8 @@ target() {
     case "$1" in
         busybox-aarch64) echo "arm64-v8a/busybox" ;;
         applets-aarch64.txt) echo "arm64-v8a/applets.txt" ;;
+        busybox-arm) echo "armeabi-v7a/busybox" ;;
+        applets-arm.txt) echo "armeabi-v7a/applets.txt" ;;
         busybox-x86_64) echo "x86_64/busybox" ;;
         applets-x86_64.txt) echo "x86_64/applets.txt" ;;
         *) die "unknown boot file: $1" ;;
@@ -68,7 +70,7 @@ fetch() {
 
     for name in "${files[@]}"; do
         sha="$(sed -n "s/^$name = \"\([0-9a-f]\{64\}\)\"\$/\1/p" "$toml")"
-        [ -n "$sha" ] || die "boot.toml has no checksum for $name"
+        [ -n "$sha" ] || die "boot.toml has no checksum for $name; pin a release that has it"
         dest="$assets/$(target "$name")"
         if [ -f "$dest" ] && [ "$(sha256sum "$dest" | cut -d' ' -f1)" = "$sha" ]; then
             continue

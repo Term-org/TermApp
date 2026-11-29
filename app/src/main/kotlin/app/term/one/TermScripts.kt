@@ -75,7 +75,7 @@ object TermScripts {
 
     // One multi-call binary per ABI; every command is a symbolic link to it.
     private fun installCli(context: Context, paths: TermPaths) {
-        val abi = Build.SUPPORTED_ABIS.firstOrNull { it == "arm64-v8a" || it == "x86_64" } ?: return
+        val abi = Build.SUPPORTED_ABIS.firstOrNull { it == "arm64-v8a" || it == "armeabi-v7a" || it == "x86_64" } ?: return
         try {
             val data = context.assets.open("bin-$abi/$MULTICALL").use { it.readBytes() }
             val target = File(paths.bin, MULTICALL)

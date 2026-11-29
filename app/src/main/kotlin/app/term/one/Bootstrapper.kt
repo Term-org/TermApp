@@ -84,7 +84,7 @@ class Bootstrapper(private val context: Context, private val paths: TermPaths) {
 
     private fun pickAbi(): String {
         for (abi in Build.SUPPORTED_ABIS) {
-            if (abi == "arm64-v8a" || abi == "x86_64") {
+            if (abi == "arm64-v8a" || abi == "armeabi-v7a" || abi == "x86_64") {
                 return abi
             }
         }

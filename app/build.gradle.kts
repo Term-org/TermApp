@@ -155,6 +155,22 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.con
     }
 }
 
+// The boot files are fetched by scripts/boot.sh. Without them the app would build but could never
+// install its base system, so the build stops early with a clear message.
+tasks.named("preBuild") {
+    doFirst {
+        val missing = listOf("arm64-v8a", "x86_64")
+            .flatMap { abi -> listOf("busybox", "applets.txt").map { name -> file("src/main/assets/boot/$abi/$name") } }
+            .filter { !it.isFile }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "The boot files are missing (run: bash scripts/boot.sh fetch): " +
+                    missing.joinToString { it.parentFile.name + "/" + it.name }
+            )
+        }
+    }
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)

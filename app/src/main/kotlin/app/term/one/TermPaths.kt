@@ -2,6 +2,8 @@ package app.term.one
 
 import android.content.Context
 import java.io.File
+import android.system.ErrnoException
+import android.system.Os
 
 class TermPaths private constructor(context: Context) {
 
@@ -37,8 +39,13 @@ class TermPaths private constructor(context: Context) {
 
     fun isBootstrapped(): Boolean = bootstrapMarker.isFile && bash.canExecute()
 
-    // TermBoot (busybox) archives contain this file; their shell is ash, not bash.
-    fun isBootKind(): Boolean = File(prefix, ".termboot").isFile
+    // True while bin/bash is still the busybox applet (a link). When a real bash is installed the
+    // link is replaced by a file, and the app switches to the bash configuration by itself.
+    fun isBootKind(): Boolean = try {
+        Os.readlink(bash.path) == "busybox"
+    } catch (e: ErrnoException) {
+        false
+    }
 
     fun ensureDirectories() {
         listOf(rootDir, home, tmp, docs, configDir, systemDir).forEach { dir ->

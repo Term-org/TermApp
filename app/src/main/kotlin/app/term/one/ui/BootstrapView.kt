@@ -40,7 +40,7 @@ class BootstrapView(context: Context) : LinearLayout(context) {
         addView(title, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val subtitle = TextView(context).apply {
-            text = "Downloading the base system (bash, coreutils, apt). This only happens once."
+            text = "Installing the base system. This only happens once."
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             gravity = Gravity.CENTER

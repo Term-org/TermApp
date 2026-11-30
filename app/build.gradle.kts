@@ -81,8 +81,8 @@ android {
         // Must stay at 28: Android 10+ blocks exec() from the app data directory
         // for apps targeting API 29 or higher (W^X), which would break bash and apt.
         targetSdk = 28
-        versionCode = 12
-        versionName = "0.1.12"
+        versionCode = 13
+        versionName = "0.1.13"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

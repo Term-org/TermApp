@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use termcore::{capture, err, icons, is_tty, sanitize, which};
 
-use crate::{apt, freeze, VERSION};
+use crate::{freeze, native as apt, VERSION};
 
 static RESIZED: AtomicBool = AtomicBool::new(false);
 
@@ -203,6 +203,15 @@ fn prompt(label: &str, rows: usize) -> Option<String> {
 // ------------------------------------------------------------------ data
 
 fn load() -> Vec<Pkg> {
+    apt::catalog()
+        .into_iter()
+        .map(|r| Pkg { name: r.name, cand: r.cand, inst: r.inst, upg: r.upg, desc: r.desc })
+        .collect()
+}
+
+// The old way, through apt and dpkg. Nothing calls it any more and it can be deleted.
+#[allow(dead_code)]
+fn load_with_apt() -> Vec<Pkg> {
     let mut installed: HashMap<String, String> = HashMap::new();
     if let Some(text) = capture(
         "dpkg-query",
@@ -564,7 +573,7 @@ fn install(app: &mut App, screen: &Screen) {
         return;
     }
     external(app, screen, move || {
-        let _ = Command::new("apt").args(["install", name.as_str()]).status();
+        let _ = apt::install(&[name]);
     });
 }
 
@@ -582,7 +591,7 @@ fn remove(app: &mut App, screen: &Screen) {
         return;
     }
     external(app, screen, move || {
-        let _ = Command::new("apt").args(["remove", name.as_str()]).status();
+        let _ = apt::remove(&[name], false);
     });
 }
 
@@ -600,7 +609,7 @@ fn upgrade(app: &mut App, screen: &Screen) {
         return;
     }
     external(app, screen, move || {
-        let _ = Command::new("apt").args(["install", "--only-upgrade", name.as_str()]).status();
+        let _ = apt::upgrade(&[name]);
     });
 }
 
@@ -639,7 +648,7 @@ fn handle(app: &mut App, screen: &Screen, key: Key) -> bool {
         Key::Char('f') => freeze_action(app, true),
         Key::Char('z') => freeze_action(app, false),
         Key::Char('r') => external(app, screen, || {
-            let _ = Command::new("apt").arg("update").status();
+            let _ = apt::global("update");
         }),
         Key::Char('/') => {
             if let Some(text) = prompt("filter> ", app.rows) {
@@ -663,12 +672,6 @@ pub fn run() -> i32 {
     if !is_tty(0) || !is_tty(1) {
         err("the interface needs a terminal; run tn help for the command syntax");
         return 1;
-    }
-    for tool in ["apt-cache", "dpkg-query"] {
-        if which(tool).is_none() {
-            err(&format!("{} was not found. Run: tn doctor", tool));
-            return 1;
-        }
     }
     println!("Loading packages...");
     let screen = match Screen::new() {

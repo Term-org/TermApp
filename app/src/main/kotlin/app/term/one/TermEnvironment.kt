@@ -38,6 +38,8 @@ object TermEnvironment {
         } else if (paths.isBootKind()) {
             env["ENV"] = File(paths.systemDir, "bootrc").absolutePath
         }
+
+        HomeLinks.sync(paths)
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
         env["LANG"] = "en_US.UTF-8"

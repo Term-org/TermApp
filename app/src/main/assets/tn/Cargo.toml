@@ -7,3 +7,8 @@ license.workspace = true
 [dependencies]
 libc.workspace = true
 termcore.workspace = true
+ureq = { version = "2.10", default-features = false, features = ["tls"] }
+ring = "0.17"
+flate2 = "1"
+xz2 = { version = "0.1", features = ["static"] }
+tar = { version = "0.4", default-features = false }

@@ -1,0 +1,10 @@
+# TermBoot release that is embedded in the app. Written by scripts/boot.sh pin.
+tag = "termboot-v0.1.0"
+
+[sha256]
+busybox-aarch64 = "282a4b5e5c99377e2abec09153f6a52d239a5da6d952af2aaf12c8096b81b088"
+applets-aarch64.txt = "fda974dc5c1afec2a7bf8de67e6e4c7471d38717024379fbb5680629cbf9ddbe"
+busybox-arm = "618c312bcc762f2548a862d2a39527c5ba123e3e16ef28a3e119611a2af05a6d"
+applets-arm.txt = "fda974dc5c1afec2a7bf8de67e6e4c7471d38717024379fbb5680629cbf9ddbe"
+busybox-x86_64 = "7caccd35b9b130daed52e5eaa348b77a10fc5d030dd0427e46b71f4af26e0290"
+applets-x86_64.txt = "fda974dc5c1afec2a7bf8de67e6e4c7471d38717024379fbb5680629cbf9ddbe"

@@ -22,7 +22,7 @@ on:
         required: true
       run_id:
         description: "Run that built the APKs (the id of the Tag run or of a CI run)"
-        required: true
+        required: false
   workflow_run:
     workflows:
       - CI

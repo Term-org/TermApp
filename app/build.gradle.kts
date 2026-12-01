@@ -81,8 +81,9 @@ android {
         // Must stay at 28: Android 10+ blocks exec() from the app data directory
         // for apps targeting API 29 or higher (W^X), which would break bash and apt.
         targetSdk = 28
-        versionCode = 13
-        versionName = "0.1.13"
+        // A release gets its version from the tag (see scripts/tag-version.sh and ci.yml).
+        versionCode = (project.findProperty("termVersionCode") as String?)?.toInt() ?: 1
+        versionName = (project.findProperty("termVersionName") as String?) ?: "0.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

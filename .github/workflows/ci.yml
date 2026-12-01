@@ -1,43 +1,76 @@
-
 name: CI
 
 on:
   push:
+    branches:
+      - main
     tags:
-      - "v*.*.*"
-
+      - "v*"
   pull_request:
-
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, for example v0.2.0. Leave empty to only build."
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
+# Only pull requests are cancelled by a newer run. A run that carries a release tag is never
+# replaced by another run.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Validate release tag
-        if: github.ref_type == 'tag'
+      - name: Decide the release tag
+        id: release
         env:
-          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          set -euo pipefail
+          tag=""
+          if [ "$EVENT" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
+            tag="$REF_NAME"
+          elif [ "$EVENT" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
+          fi
+          if [ -z "$tag" ]; then
+            echo "No release tag: this run only builds."
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Invalid release tag: $TAG" >&2
+          version="$(bash scripts/tag-version.sh "$tag")"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "A release for $tag already exists" >&2
             exit 1
           fi
+          if git rev-parse -q --verify "refs/tags/$tag^{commit}" > /dev/null; then
+            if [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$GITHUB_SHA" ]; then
+              echo "The tag $tag already points at another commit" >&2
+              exit 1
+            fi
+          fi
+          {
+            echo "tag=$tag"
+            echo "$version"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release $tag: $version"
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -47,17 +80,9 @@ jobs:
 
       - name: Install Android SDK components
         run: |
-          set -euo pipefail
-
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-
           yes | "$sdkmanager" --licenses > /dev/null || true
-
-          "$sdkmanager" \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "cmake;3.22.1" \
-            "ndk;26.1.10909125"
+          "$sdkmanager" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;26.1.10909125"
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -68,9 +93,7 @@ jobs:
         run: cargo install cargo-ndk --locked
 
       - name: Point cargo-ndk at the NDK
-        run: |
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" \
-            >> "$GITHUB_ENV"
+        run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
 
       - name: Fetch the boot files
         run: bash scripts/boot.sh fetch
@@ -80,43 +103,63 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Build debug APK
-        if: github.event_name == 'pull_request' || github.ref_type != 'tag'
-        run: |
-          gradle --no-daemon --stacktrace \
-            :app:assembleTermoneDebug
+      - name: Build debug APK (pull requests)
+        if: github.event_name == 'pull_request'
+        run: gradle --no-daemon --stacktrace :app:assembleTermoneDebug
 
       - name: Build release APKs
-        if: github.ref_type == 'tag'
+        if: github.event_name != 'pull_request'
+        env:
+          VERSION_NAME: ${{ steps.release.outputs.name }}
+          VERSION_CODE: ${{ steps.release.outputs.code }}
         run: |
-          gradle --no-daemon --stacktrace \
-            :app:assembleRelease
+          args=()
+          if [ -n "$VERSION_NAME" ]; then
+            args+=("-PtermVersionName=$VERSION_NAME" "-PtermVersionCode=$VERSION_CODE")
+          fi
+          gradle --no-daemon --stacktrace "${args[@]}" :app:assembleRelease
 
       - name: Collect APKs
-        if: github.ref_type == 'tag'
+        if: github.event_name != 'pull_request'
         run: |
-          set -euo pipefail
-
           mkdir -p dist
-
           for flavor in termone termtwo termthree termfour; do
             src="app/build/outputs/apk/$flavor/release/app-$flavor-release-unsigned.apk"
-
             if [ ! -f "$src" ]; then
               echo "Missing $src" >&2
               exit 1
             fi
-
             cp "$src" "dist/$flavor.apk"
           done
-
-          ls -lh dist
+          ls -l dist
 
       - name: Upload APKs
-        if: github.ref_type == 'tag'
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: apks
           path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      # Last step on purpose: this file existing means that the build is complete and that a
+      # release is wanted. The Release workflow looks for it.
+      - name: Write the release information
+        if: github.event_name != 'pull_request' && steps.release.outputs.tag != ''
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          VERSION_NAME: ${{ steps.release.outputs.name }}
+          VERSION_CODE: ${{ steps.release.outputs.code }}
+        run: |
+          mkdir -p release-info
+          printf 'tag=%s\nname=%s\ncode=%s\nsha=%s\n' "$TAG" "$VERSION_NAME" "$VERSION_CODE" "$GITHUB_SHA" > release-info/release.env
+          cat release-info/release.env
+
+      - name: Upload the release information
+        if: github.event_name != 'pull_request' && steps.release.outputs.tag != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-info
+          path: release-info/release.env
           if-no-files-found: error
           retention-days: 30

@@ -1,313 +1,189 @@
 name: Release
 
 on:
-  workflow_call:
-    inputs:
-      tag:
-        description: "Version tag"
-        type: string
-        required: true
-      sha:
-        description: "Commit that the tag points at"
-        type: string
-        required: true
-      run_id:
-        description: "CI run ID to download artifacts from"
-        type: string
-        required: true
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Existing version tag to release, for example v0.2.0"
-        required: true
-      run_id:
-        description: "Run that built the APKs (the id of the Tag run or of a CI run)"
-        required: false
   workflow_run:
     workflows:
       - CI
     types:
       - completed
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Number of a successful CI run that had a release tag (it is in the address of the run)"
+        required: true
 
 permissions:
   contents: write
   actions: read
 
 concurrency:
-  group: >-
-    release-${{ github.event.workflow_run.head_sha
-      || github.event.inputs.sha
-      || github.sha }}
+  group: release
   cancel-in-progress: false
 
 jobs:
   release:
     name: Sign and publish
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'workflow_call' ||
-      (
-        github.event.workflow_run.conclusion == 'success' &&
-        (
-          github.event.workflow_run.event == 'workflow_dispatch' ||
-          github.event.workflow_run.event == 'push'
-        ) &&
-        github.event.workflow_run.head_repository.full_name == github.repository
-      )
-
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-
     steps:
-      - name: Validate CI run
-        id: select
-        if: github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch'
+      - name: Find the CI run
+        id: run
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: >-
-            ${{ github.event_name == 'workflow_dispatch'
-              && github.event.inputs.run_id
-              || github.event.workflow_run.id }}
-          SHA_EVENT: ${{ github.event.workflow_run.head_sha }}
+          EVENT_RUN: ${{ github.event.workflow_run.id }}
+          INPUT_RUN: ${{ inputs.run_id }}
         run: |
-          set -euo pipefail
+          run_id="${EVENT_RUN:-$INPUT_RUN}"
+          if ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
+            echo "run_id must be the number of a CI run" >&2
+            exit 1
+          fi
+          info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")"
+          field() { jq -r "$1" <<<"$info"; }
 
-          if [ -n "$SHA_EVENT" ] && [ "$run_sha" != "$SHA_EVENT" ]; then
-            echo "CI commit SHA mismatch" >&2
+          if [ "$(field .name)" != "CI" ]; then
+            echo "Run $run_id is not a CI run" >&2
+            exit 1
+          fi
+          if [ "$(field .conclusion)" != "success" ]; then
+            echo "Run $run_id did not succeed (it is: $(field .conclusion))" >&2
+            exit 1
+          fi
+          case "$(field .event)" in
+            push|workflow_dispatch) ;;
+            *)
+              echo "Run $run_id was started by $(field .event); only push and workflow_dispatch runs are released" >&2
+              exit 1
+              ;;
+          esac
+          if [ "$(field .head_repository.full_name)" != "$GITHUB_REPOSITORY" ]; then
+            echo "Run $run_id comes from another repository" >&2
             exit 1
           fi
 
-          ci_workflow_id="$(
-            gh api \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml" \
-              --jq .id
-          )"
-
-          run_data="$(
-            gh run view "$RUN_ID" \
-              --repo "$GITHUB_REPOSITORY" \
-              --json headSha,status,conclusion,workflowDatabaseId,event
-          )"
-
-          run_sha="$(jq -r '.headSha' <<< "$run_data")"
-          run_status="$(jq -r '.status' <<< "$run_data")"
-          run_conclusion="$(jq -r '.conclusion' <<< "$run_data")"
-          run_workflow_id="$(jq -r '.workflowDatabaseId' <<< "$run_data")"
-          run_event="$(jq -r '.event' <<< "$run_data")"
-
-          if [ "$run_workflow_id" != "$ci_workflow_id" ]; then
-            echo "The selected run does not belong to CI" >&2
-            exit 1
+          names="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" --jq '.artifacts[] | select(.expired == false) | .name')"
+          go=false
+          if grep -qx 'release-info' <<<"$names"; then
+            go=true
           fi
-
-          if [ "$run_status" != "completed" ] ||
-             [ "$run_conclusion" != "success" ]; then
-            echo "CI did not complete successfully" >&2
-            exit 1
-          fi
-
-          if [ "$run_event" != "push" ] &&
-             [ "$run_event" != "workflow_dispatch" ]; then
-            echo "Unsupported CI event: $run_event" >&2
-            exit 1
-          fi
-
-          if [ "$run_sha" != "$SHA_EVENT" ]; then
-            echo "CI commit SHA mismatch" >&2
-            exit 1
-          fi
-
-          {
-            echo "run_id=$RUN_ID"
-            echo "sha=$SHA_EVENT"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Checkout CI commit
-        uses: actions/checkout@v4
-        with:
-          ref: >-
-            ${{ github.event_name == 'workflow_call'
-              && inputs.sha
-              || steps.select.outputs.sha }}
-          fetch-depth: 0
-
-      - name: Identify release tag
-        id: version
-        if: >-
-          github.event_name == 'workflow_call' ||
-          (
-            github.event_name == 'workflow_run' ||
-            github.event_name == 'workflow_dispatch'
-          )
-        env:
-          SHA: >-
-            ${{ github.event_name == 'workflow_call'
-              && inputs.sha
-              || steps.select.outputs.sha }}
-          TAG_INPUT: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-
-          if [ -n "$TAG_INPUT" ] && [ "${{ github.event_name }}" = "workflow_call" ]; then
-            tag="$TAG_INPUT"
-          else
-            git fetch origin --force --tags
-            tags="$(git tag --points-at "$SHA" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
-
-            if [ -z "$tags" ]; then
-              echo "This CI commit has no release tag."
-              echo "release=false" >> "$GITHUB_OUTPUT"
-              exit 0
+          if [ "$go" != "true" ]; then
+            echo "This CI run had no release tag, so there is nothing to release."
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "Run $run_id has no release information (no tag, or it expired)" >&2
+              exit 1
             fi
           fi
-
-          count="$(printf '%s\n' "$tags" | wc -l | tr -d ' ')"
-
-          if [ "$count" -ne 1 ]; then
-            echo "Expected exactly one release tag for $SHA" >&2
-            exit 1
-          fi
-
-          tag="$(printf '%s\n' "$tags" | head -n 1)"
-
-          name="$(bash scripts/version.sh get-name)"
-          code="$(bash scripts/version.sh get-code)"
-
-          if [ "$tag" != "v$name" ]; then
-            echo "Tag/version mismatch: $tag vs v$name" >&2
-            exit 1
-          fi
-
-          tag_sha="$(git rev-parse "$tag^{commit}")"
-
-          if [ "$tag_sha" != "$SHA" ]; then
-            echo "Release tag does not point to the CI commit" >&2
-            exit 1
-          fi
-
           {
-            echo "name=$name"
-            echo "code=$code"
-            echo "tag=$tag"
-            echo "release=true"
+            echo "run_id=$run_id"
+            echo "sha=$(field .head_sha)"
+            echo "go=$go"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Download built APKs
-        if: steps.version.outputs.release == 'true'
+      - name: Checkout
+        if: steps.run.outputs.go == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.run.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Download the release information
+        if: steps.run.outputs.go == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: >-
-            ${{ github.event_name == 'workflow_call'
-              && inputs.run_id
-              || steps.select.outputs.run_id }}
+          RUN_ID: ${{ steps.run.outputs.run_id }}
+        run: gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-info --dir info
+
+      - name: Read the release tag
+        id: tag
+        if: steps.run.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.run.outputs.sha }}
         run: |
-          set -euo pipefail
-
-          gh run download "$RUN_ID" \
-            --repo "$GITHUB_REPOSITORY" \
-            --name apks \
-            --dir unsigned
-
-          for flavor in termone termtwo termthree termfour; do
-            test -f "unsigned/$flavor.apk" || {
-              echo "Missing unsigned/$flavor.apk" >&2
-              exit 1
-            }
-          done
-
-          ls -lh unsigned
-
-      - name: Set up Java
-        if: steps.version.outputs.release == 'true'
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Install Android Build Tools
-        if: steps.version.outputs.release == 'true'
-        run: |
-          set -euo pipefail
-
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-
-          if [ ! -x "$sdkmanager" ]; then
-            echo "Android SDK manager not found" >&2
+          tag="$(sed -n 's/^tag=\(v[0-9.]*\)$/\1/p' info/release.env | head -n 1)"
+          if [ -z "$tag" ]; then
+            echo "The release information has no tag" >&2
             exit 1
           fi
+          version="$(bash scripts/tag-version.sh "$tag")"
+          name="$(sed -n 's/^name=//p' <<<"$version")"
+          code="$(sed -n 's/^code=//p' <<<"$version")"
 
-          yes | "$sdkmanager" --licenses > /dev/null || true
-          "$sdkmanager" "build-tools;35.0.0"
+          exists=false
+          if git rev-parse -q --verify "refs/tags/$tag^{commit}" > /dev/null; then
+            if [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$SHA" ]; then
+              echo "The tag $tag already points at another commit" >&2
+              exit 1
+            fi
+            exists=true
+          fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "A release for $tag already exists" >&2
+            exit 1
+          fi
+          {
+            echo "tag=$tag"
+            echo "name=$name"
+            echo "code=$code"
+            echo "exists=$exists"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download the APKs
+        if: steps.run.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.run.outputs.run_id }}
+        run: gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name apks --dir unsigned
 
       - name: Sign the APKs
-        if: steps.version.outputs.release == 'true'
+        if: steps.run.outputs.go == 'true'
         env:
-          TAG: ${{ steps.version.outputs.tag }}
-          NAME: ${{ steps.version.outputs.name }}
-          CODE: ${{ steps.version.outputs.code }}
-
+          TAG: ${{ steps.tag.outputs.tag }}
+          NAME: ${{ steps.tag.outputs.name }}
+          CODE: ${{ steps.tag.outputs.code }}
           KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
-          set -euo pipefail
-
-          if [ -z "$KEYSTORE_BASE64" ] ||
-             [ -z "$KS_PASS" ] ||
-             [ -z "$KEY_ALIAS" ] ||
-             [ -z "$KEY_PASS" ]; then
-            echo "Signing secrets are missing" >&2
+          ls -l unsigned
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KS_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "The signing secrets are not set" >&2
             exit 1
           fi
 
-          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          build_tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
           apksigner="$build_tools/apksigner"
           aapt2="$build_tools/aapt2"
 
-          test -x "$apksigner"
-          test -x "$aapt2"
-
-          printf '%s' "$KEYSTORE_BASE64" |
-            base64 -d > "$RUNNER_TEMP/release.jks"
-
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           mkdir -p signed
 
-          declare -A labels=(
-            [termone]=TermOne
-            [termtwo]=TermTwo
-            [termthree]=TermThree
-            [termfour]=TermFour
-          )
-
-          declare -A ids=(
-            [termone]=app.term.one
-            [termtwo]=app.term.two
-            [termthree]=app.term.three
-            [termfour]=app.term.four
-          )
+          declare -A labels=([termone]=TermOne [termtwo]=TermTwo [termthree]=TermThree [termfour]=TermFour)
+          declare -A ids=([termone]=app.term.one [termtwo]=app.term.two [termthree]=app.term.three [termfour]=app.term.four)
 
           for flavor in termone termtwo termthree termfour; do
             src="unsigned/$flavor.apk"
+            if [ ! -f "$src" ]; then
+              echo "Missing $src" >&2
+              exit 1
+            fi
+
             badging="$("$aapt2" dump badging "$src")"
-
-            if ! grep -qF "package: name='${ids[$flavor]}'" <<< "$badging"; then
-              echo "Invalid application ID in $src" >&2
+            if ! grep -qF "package: name='${ids[$flavor]}'" <<<"$badging"; then
+              echo "$src does not have the application id ${ids[$flavor]}" >&2
               exit 1
             fi
-
-            if ! grep -qF "versionName='$NAME'" <<< "$badging"; then
-              echo "Invalid versionName in $src" >&2
+            if ! grep -qF "versionName='$NAME'" <<<"$badging"; then
+              echo "$src does not have versionName $NAME" >&2
               exit 1
             fi
-
-            if ! grep -qF "versionCode='$CODE'" <<< "$badging"; then
-              echo "Invalid versionCode in $src" >&2
+            if ! grep -qF "versionCode='$CODE'" <<<"$badging"; then
+              echo "$src does not have versionCode $CODE" >&2
               exit 1
             fi
 
             out="signed/${labels[$flavor]}-$TAG.apk"
-
             "$apksigner" sign \
               --ks "$RUNNER_TEMP/release.jks" \
               --ks-pass env:KS_PASS \
@@ -315,94 +191,29 @@ jobs:
               --key-pass env:KEY_PASS \
               --out "$out" \
               "$src"
-
             "$apksigner" verify --print-certs "$out"
           done
 
-          (
-            cd signed
-            sha256sum ./*.apk > SHA256SUMS
-          )
-
+          (cd signed && sha256sum ./*.apk > SHA256SUMS)
           cat signed/SHA256SUMS
 
-      - name: Remove keystore
+      - name: Remove the keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
 
-      - name: Publish APKs to release branch
-        if: steps.version.outputs.release == 'true'
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-          SHA: ${{ steps.select.outputs.sha }}
-        run: |
-          set -euo pipefail
-
-          branch_dir="$RUNNER_TEMP/release-branch"
-
-          if git ls-remote --exit-code --heads origin release \
-            >/dev/null 2>&1; then
-
-            git fetch origin \
-              +refs/heads/release:refs/remotes/origin/release
-
-            git worktree add -B release \
-              "$branch_dir" \
-              refs/remotes/origin/release
-          else
-            git worktree add --detach "$branch_dir" "$SHA"
-
-            git -C "$branch_dir" switch --orphan release
-            git -C "$branch_dir" clean -fdx
-          fi
-
-          dest="$branch_dir/releases/$TAG"
-
-          if [ -d "$dest" ]; then
-            if diff -qr signed "$dest"; then
-              echo "Version $TAG already published identically."
-              exit 0
-            fi
-
-            echo "Version $TAG already exists with different files." >&2
-            exit 1
-          fi
-
-          mkdir -p "$dest"
-          cp signed/*.apk signed/SHA256SUMS "$dest/"
-
-          git -C "$branch_dir" config user.name "github-actions[bot]"
-          git -C "$branch_dir" config user.email \
-            "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git -C "$branch_dir" add "releases/$TAG"
-          git -C "$branch_dir" commit -m "Publish $TAG"
-          git -C "$branch_dir" push origin HEAD:refs/heads/release
-
-      - name: Create GitHub Release
-        if: steps.version.outputs.release == 'true'
+      - name: Create the release
+        if: steps.run.outputs.go == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          EXISTS: ${{ steps.tag.outputs.exists }}
+          SHA: ${{ steps.run.outputs.sha }}
         run: |
-          set -euo pipefail
-
-          if gh release view "$TAG" \
-            --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-
-            echo "GitHub Release $TAG already exists."
-
-            gh release upload "$TAG" \
-              signed/*.apk \
-              signed/SHA256SUMS \
-              --repo "$GITHUB_REPOSITORY" \
-              --clobber
+          args=(--repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes)
+          if [ "$EXISTS" = "true" ]; then
+            args+=(--verify-tag)
           else
-            gh release create "$TAG" \
-              signed/*.apk \
-              signed/SHA256SUMS \
-              --repo "$GITHUB_REPOSITORY" \
-              --verify-tag \
-              --title "$TAG" \
-              --generate-notes
+            args+=(--target "$SHA")
           fi
+          gh release create "$TAG" signed/*.apk signed/SHA256SUMS "${args[@]}"
+          echo "Released $TAG"

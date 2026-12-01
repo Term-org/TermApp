@@ -18,18 +18,20 @@ Local builds need JDK 17, the Android SDK with NDK 26.1.10909125 and CMake 3.22.
 
 ## Releasing
 
-Run the **Tag** workflow on `main` with the new version, for example `v0.2.0`. It
+You choose the tag. Either of these starts a release:
 
-1. sets `versionName` to `0.2.0` and raises `versionCode` by one in `app/build.gradle.kts`,
-2. commits that change to `main` and creates the tag `v0.2.0` in the same push,
-3. starts **CI** for the tag.
+- **Actions > CI > Run workflow**, and type the tag in the `tag` field, for example `v0.2.0`.
+- Push the tag yourself: `git tag v0.2.0 && git push origin v0.2.0`.
 
-When that CI run succeeds, the **Release** workflow starts by itself. It reads `versionName` and
-`versionCode` from the tagged commit, checks that every APK carries the same values, signs the APKs
-without rebuilding them and publishes them in the Releases tab.
+CI builds that commit with the version of the tag (`versionName` 0.2.0, `versionCode` major *
+1000000 + minor * 1000 + patch). When CI has finished and succeeded, **Release** starts by itself:
+it takes the APKs of that CI run without building again, checks the application id, `versionName`
+and `versionCode` of every APK against the tag, signs them and publishes them in the Releases tab.
+If the tag does not exist yet, it is created on the commit that CI built.
 
-Tags must look like `v1.2.3`. The version may not go down, and an existing tag is never reused. To
-release an existing tag again, run **Release** by hand with the tag (and optionally a CI run id).
+A CI run without a tag (a push to `main`) only builds. A release is refused when the tag already
+has a release or points at another commit. To release again from an earlier CI run, run
+**Release** by hand with the number of that run.
 
 Required secrets: `SIGNING_KEYSTORE_BASE64`, `SIGNING_KEYSTORE_PASSWORD`, `SIGNING_KEY_ALIAS`,
 `SIGNING_KEY_PASSWORD`.

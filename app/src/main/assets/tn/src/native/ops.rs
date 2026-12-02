@@ -750,6 +750,21 @@ fn clean() -> i32 {
     0
 }
 
+fn list_available() -> i32 {
+    let index = load_index();
+    if index.map.is_empty() {
+        err("there are no package lists yet. Run: tn gp:update");
+        return 1;
+    }
+    let mut names: Vec<&String> = index.map.keys().collect();
+    names.sort();
+    for name in names {
+        let best = &index.map[name][0];
+        println!("{} {} ({})", name, best.rec.version(), best.repo.label);
+    }
+    0
+}
+
 pub fn global(action: &str) -> i32 {
     match action {
         "update" => update_all(),
@@ -757,6 +772,7 @@ pub fn global(action: &str) -> i32 {
         "list" => list_installed(),
         "clean" => clean(),
         "autoremove" => autoremove(),
+        "available" => list_available(),
         _ => {
             err(&format!("unknown action for gp: {}", action));
             2

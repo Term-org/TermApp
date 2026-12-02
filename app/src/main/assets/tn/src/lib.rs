@@ -26,6 +26,7 @@ Everything (gp = global packages):
   tn gp:update          refresh the package lists
   tn gp:upgrade         update, then upgrade every package
   tn gp:list            list the installed packages
+  tn gp:available       list the packages of the repositories
   tn gp:clean           delete the downloaded packages
   tn gp:autoremove      remove packages that are no longer needed
 

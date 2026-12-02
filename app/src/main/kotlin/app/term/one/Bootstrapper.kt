@@ -66,7 +66,7 @@ class Bootstrapper(private val context: Context, private val paths: TermPaths) {
         // A package that cannot be installed does not stop the others. bash is the only one
         // that is required.
         val failed = mutableListOf<String>()
-        var lastError = ""
+        val reasons = linkedMapOf<String, String>()
         for ((index, name) in BASE.withIndex()) {
             val percent = index * 100 / BASE.size
             progress.onProgress("Installing $name", percent)
@@ -78,11 +78,14 @@ class Bootstrapper(private val context: Context, private val paths: TermPaths) {
                 }
             } catch (e: BootstrapException) {
                 failed.add(name)
-                lastError = e.message ?: ""
+                reasons[name] = e.message ?: "unknown error"
             }
         }
         if (!paths.bash.canExecute()) {
-            throw BootstrapException("bash could not be installed:\n$lastError")
+            val own = reasons["bash"] ?: "bash is not installed"
+            val others = reasons.keys.filter { it != "bash" }
+            val more = if (others.isEmpty()) "" else "\nAlso failed: ${others.joinToString(", ")}"
+            throw BootstrapException("bash could not be installed:\n$own$more")
         }
 
         progress.onProgress("Done", 100)
@@ -112,7 +115,7 @@ class Bootstrapper(private val context: Context, private val paths: TermPaths) {
         process.inputStream.bufferedReader().forEachLine { line ->
             val clean = line.trim()
             if (clean.isNotEmpty()) {
-                tail.addLast(clean.take(160))
+                tail.addLast(clean.removePrefix("x ").take(160))
                 if (tail.size > 6) {
                     tail.removeFirst()
                 }

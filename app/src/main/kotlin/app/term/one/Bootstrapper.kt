@@ -3,16 +3,14 @@ package app.term.one
 import android.content.Context
 import android.os.Build
 import android.system.ErrnoException
-import android.system.Os
-import android.system.OsConstants
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class BootstrapException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-// Installs the base system that is embedded in the app: one static busybox and a link for every
-// applet. Nothing is downloaded.
+// Installs the base system. The app only brings tn; tn downloads everything else from the TP
+// repository, in the same way as it installs any other package.
 class Bootstrapper(private val context: Context, private val paths: TermPaths) {
 
     interface Progress {
@@ -32,107 +30,111 @@ class Bootstrapper(private val context: Context, private val paths: TermPaths) {
     }
 
     private fun perform(progress: Progress) {
-        val abi = pickAbi()
-        paths.ensureDirectories()
-
-        progress.onProgress("Reading the boot files", -1)
-        val binary = readAsset("boot/$abi/busybox")
-        val applets = readAsset("boot/$abi/applets.txt")
-            .toString(Charsets.UTF_8)
-            .lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && it != "busybox" }
-            .distinct()
-            .toList()
-        if (applets.isEmpty()) {
-            throw BootstrapException("The list of applets is empty")
-        }
-
-        progress.onProgress("Installing busybox", 20)
-        deleteTree(paths.stagingPrefix)
-        val bin = File(paths.stagingPrefix, "bin")
-        if (!bin.mkdirs()) {
-            throw BootstrapException("Unable to create $bin")
-        }
-        for (dir in listOf("etc", "lib", "share", "tmp", "var/tmp")) {
-            File(paths.stagingPrefix, dir).mkdirs()
-        }
-        val busybox = File(bin, "busybox")
-        busybox.writeBytes(binary)
-        Os.chmod(busybox.path, EXEC_MODE)
-
-        progress.onProgress("Linking the applets", 50)
-        for (name in applets) {
-            if (!NAME.matches(name)) {
-                throw BootstrapException("Invalid applet name: $name")
+        progress.onProgress("Preparing", -1)
+        val root = paths.prefix.parentFile ?: throw BootstrapException("Unable to find the root folder")
+        val files = root.parentFile ?: throw BootstrapException("Unable to find the files folder")
+        val home = File(root, "home")
+        val temp = File(files, "temp")
+        val folders = listOf(
+            paths.prefix,
+            File(paths.prefix, "bin"),
+            File(paths.prefix, "etc"),
+            File(paths.prefix, "lib"),
+            File(paths.prefix, "share"),
+            File(paths.prefix, "tmp"),
+            File(paths.prefix, "var/tmp"),
+            home,
+            temp
+        )
+        for (folder in folders) {
+            if (!folder.isDirectory && !folder.mkdirs()) {
+                throw BootstrapException("Unable to create $folder")
             }
-            Os.symlink("busybox", File(bin, name).path)
         }
 
-        progress.onProgress("Checking busybox", 80)
-        check(busybox)
-
-        progress.onProgress("Activating", 95)
-        paths.bootstrapMarker.delete()
-        deleteTree(paths.prefix)
-        if (!paths.stagingPrefix.renameTo(paths.prefix)) {
-            throw BootstrapException("Unable to move the new prefix into place")
+        TermScripts.installForBootstrap(context, paths)
+        val tn = File(paths.bin, "tn")
+        if (!tn.canExecute()) {
+            throw BootstrapException(
+                "This build has no tn for your CPU (${Build.SUPPORTED_ABIS.joinToString()})"
+            )
         }
-        paths.bootstrapMarker.writeText("kind=boot\nabi=$abi\ninstalled=${System.currentTimeMillis()}\n")
+
+        progress.onProgress("Fetching the package lists", -1)
+        runTn(tn, listOf("gp:update"), home, temp) { }
+
+        // A package that cannot be installed does not stop the others. bash is the only one
+        // that is required.
+        val failed = mutableListOf<String>()
+        var lastError = ""
+        for ((index, name) in BASE.withIndex()) {
+            val percent = index * 100 / BASE.size
+            progress.onProgress("Installing $name", percent)
+            try {
+                runTn(tn, listOf("$name:install", "-y"), home, temp) { line ->
+                    if (line.startsWith("[")) {
+                        progress.onProgress(line.take(60), percent)
+                    }
+                }
+            } catch (e: BootstrapException) {
+                failed.add(name)
+                lastError = e.message ?: ""
+            }
+        }
+        if (!paths.bash.canExecute()) {
+            throw BootstrapException("bash could not be installed:\n$lastError")
+        }
+
         progress.onProgress("Done", 100)
-    }
-
-    private fun pickAbi(): String {
-        for (abi in Build.SUPPORTED_ABIS) {
-            if (abi == "arm64-v8a" || abi == "armeabi-v7a" || abi == "x86_64") {
-                return abi
-            }
-        }
-        throw BootstrapException("Unsupported CPU architecture: ${Build.SUPPORTED_ABIS.joinToString()}")
-    }
-
-    private fun readAsset(path: String): ByteArray = try {
-        context.assets.open(path).use { it.readBytes() }
-    } catch (e: IOException) {
-        throw BootstrapException(
-            "This build does not contain the boot files ($path). Run scripts/boot.sh fetch and build again.",
-            e
+        paths.bootstrapMarker.writeText(
+            "kind=tn\ninstalled=${System.currentTimeMillis()}\nfailed=${failed.joinToString(",")}\n"
         )
     }
 
-    // Runs busybox once, before it is put in place. This also shows early when the device refuses
-    // to run programs from the app storage.
-    private fun check(busybox: File) {
-        val process = try {
-            ProcessBuilder(busybox.path, "sh", "-c", "echo ok").redirectErrorStream(true).start()
-        } catch (e: IOException) {
-            throw BootstrapException("This device refuses to run programs from the app storage: ${e.message}", e)
-        }
-        if (!process.waitFor(10, TimeUnit.SECONDS)) {
-            process.destroyForcibly()
-            throw BootstrapException("busybox did not answer")
-        }
-        val output = process.inputStream.bufferedReader().readText().trim()
-        if (process.exitValue() != 0 || output != "ok") {
-            throw BootstrapException("busybox does not run on this device (exit code ${process.exitValue()}): $output")
-        }
-    }
+    private fun runTn(tn: File, args: List<String>, home: File, temp: File, onLine: (String) -> Unit) {
+        val builder = ProcessBuilder(listOf(tn.path) + args)
+        builder.directory(home)
+        builder.redirectErrorStream(true)
+        val env = builder.environment()
+        env["PREFIX"] = paths.prefix.path
+        env["HOME"] = home.path
+        env["TMPDIR"] = temp.path
+        env["TERM_APP_ID"] = paths.appId
+        env["TN_ASCII"] = "1"
+        env["PATH"] = "${paths.bin.path}:/system/bin"
 
-    // Deletes a tree without following symbolic links.
-    private fun deleteTree(file: File) {
-        val mode = try {
-            Os.lstat(file.path).st_mode
-        } catch (e: ErrnoException) {
-            return
+        val process = try {
+            builder.start()
+        } catch (e: IOException) {
+            throw BootstrapException("Unable to start tn: ${e.message}", e)
         }
-        if (OsConstants.S_ISDIR(mode)) {
-            file.list()?.forEach { deleteTree(File(file, it)) }
+        val tail = ArrayDeque<String>()
+        process.inputStream.bufferedReader().forEachLine { line ->
+            val clean = line.trim()
+            if (clean.isNotEmpty()) {
+                tail.addLast(clean.take(160))
+                if (tail.size > 6) {
+                    tail.removeFirst()
+                }
+                onLine(clean)
+            }
         }
-        file.delete()
+        if (!process.waitFor(30, TimeUnit.MINUTES)) {
+            process.destroyForcibly()
+            throw BootstrapException("tn did not finish in time")
+        }
+        val code = process.exitValue()
+        if (code != 0) {
+            val reason = if (code > 128) "tn was stopped by signal ${code - 128}" else "tn exited with code $code"
+            throw BootstrapException(tail.toList().takeLast(3).joinToString("\n").ifEmpty { reason })
+        }
     }
 
     private companion object {
-        val EXEC_MODE = "755".toInt(8)
-        val NAME = Regex("^[A-Za-z0-9._+\\[\\]-]+$")
+        // Order matters a little: bash first, then what the user reaches for most.
+        val BASE = listOf(
+            "bash", "ncurses", "coreutils", "tar", "zlib", "bzip2", "xz-utils",
+            "openssl", "ca-certificates", "curl", "wget"
+        )
     }
 }

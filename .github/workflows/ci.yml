@@ -95,9 +95,6 @@ jobs:
       - name: Point cargo-ndk at the NDK
         run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
 
-      - name: Fetch the boot files
-        run: bash scripts/boot.sh fetch
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:

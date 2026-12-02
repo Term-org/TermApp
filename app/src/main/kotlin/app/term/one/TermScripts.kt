@@ -39,6 +39,12 @@ object TermScripts {
         installCli(context, paths)
     }
 
+    // Used while the base system is installed: tn has to exist before bash does.
+    fun installForBootstrap(context: Context, paths: TermPaths) {
+        paths.bin.mkdirs()
+        installCli(context, paths)
+    }
+
     // Plain files from assets/bin: rish (a script) and rish_shizuku.dex.
     private fun installAssets(context: Context, paths: TermPaths) {
         val names = try {

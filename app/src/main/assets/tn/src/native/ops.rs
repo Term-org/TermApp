@@ -179,6 +179,14 @@ fn update_repo(repo: &Repo) -> Result<usize, String> {
     }
     let (name, ext, sha, size) = chosen.ok_or_else(|| format!("{} has no packages for {}", repo.label, arch))?;
 
+    // The signed Release names the checksum of the list. When it is the one that is already stored,
+    // the list is not downloaded again.
+    let stamp = lists_dir().join(format!("{}.sha256", repo.label));
+    if list_file(&repo.label).is_file() && fs::read_to_string(&stamp).map(|s| s.trim() == sha).unwrap_or(false) {
+        let existing = fs::read_to_string(list_file(&repo.label)).unwrap_or_default();
+        return Ok(control::parse(&existing).len());
+    }
+
     let tmp = tmpdir().join(format!("tn-list-{}", token()));
     let got = net::download(&format!("{}/{}", base, name), &tmp, size, &repo.label)?;
     if got != sha {
@@ -194,6 +202,7 @@ fn update_repo(repo: &Repo) -> Result<usize, String> {
     let part = target.with_extension("part");
     fs::write(&part, &text).map_err(|e| format!("cannot write {}: {}", part.display(), e))?;
     fs::rename(&part, &target).map_err(|e| format!("cannot write {}: {}", target.display(), e))?;
+    let _ = fs::write(&stamp, &sha);
     Ok(count)
 }
 

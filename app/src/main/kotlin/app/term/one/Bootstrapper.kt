@@ -7,7 +7,12 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-class BootstrapException(message: String, cause: Throwable? = null) : Exception(message, cause)
+// report is the whole log of the installation; the screen shows it and it is saved in bootstrap.log.
+class BootstrapException(
+    message: String,
+    val report: String = "",
+    cause: Throwable? = null
+) : Exception(message, cause)
 
 // Installs the base system. The app only brings tn; tn downloads everything else from the TP
 // repository, in the same way as it installs any other package.
@@ -18,18 +23,34 @@ class Bootstrapper(private val context: Context, private val paths: TermPaths) {
     }
 
     fun install(progress: Progress) {
+        val log = StringBuilder()
         try {
-            perform(progress)
+            perform(progress, log)
         } catch (e: BootstrapException) {
-            throw e
+            save(log)
+            throw BootstrapException(e.message ?: "unknown error", log.toString(), e)
         } catch (e: IOException) {
-            throw BootstrapException(e.message ?: "I/O error", e)
+            log.appendLine("I/O error: ${e.message}")
+            save(log)
+            throw BootstrapException(e.message ?: "I/O error", log.toString(), e)
         } catch (e: ErrnoException) {
-            throw BootstrapException("System error: ${e.message}", e)
+            log.appendLine("System error: ${e.message}")
+            save(log)
+            throw BootstrapException("System error: ${e.message}", log.toString(), e)
+        }
+        save(log)
+    }
+
+    private fun save(log: StringBuilder) {
+        val files = paths.prefix.parentFile?.parentFile ?: return
+        try {
+            File(files, "bootstrap.log").writeText(log.toString())
+        } catch (e: IOException) {
+            // The log is a convenience; the screen shows it as well.
         }
     }
 
-    private fun perform(progress: Progress) {
+    private fun perform(progress: Progress, log: StringBuilder) {
         progress.onProgress("Preparing", -1)
         val root = paths.prefix.parentFile ?: throw BootstrapException("Unable to find the root folder")
         val files = root.parentFile ?: throw BootstrapException("Unable to find the files folder")
@@ -51,6 +72,7 @@ class Bootstrapper(private val context: Context, private val paths: TermPaths) {
                 throw BootstrapException("Unable to create $folder")
             }
         }
+        log.appendLine("${paths.appId} on ${Build.SUPPORTED_ABIS.joinToString()}")
 
         TermScripts.installForBootstrap(context, paths)
         val tn = File(paths.bin, "tn")
@@ -61,40 +83,71 @@ class Bootstrapper(private val context: Context, private val paths: TermPaths) {
         }
 
         progress.onProgress("Fetching the package lists", -1)
-        runTn(tn, listOf("gp:update"), home, temp) { }
+        try {
+            runTn(tn, listOf("gp:update"), home, temp, log) { }
+        } catch (e: BootstrapException) {
+            throw BootstrapException("The package lists could not be fetched:\n${e.message}")
+        }
 
         // A package that cannot be installed does not stop the others. bash is the only one
         // that is required.
-        val failed = mutableListOf<String>()
-        val reasons = linkedMapOf<String, String>()
+        val failed = linkedMapOf<String, String>()
         for ((index, name) in BASE.withIndex()) {
             val percent = index * 100 / BASE.size
             progress.onProgress("Installing $name", percent)
             try {
-                runTn(tn, listOf("$name:install", "-y"), home, temp) { line ->
+                runTn(tn, listOf("$name:install", "-y"), home, temp, log) { line ->
                     if (line.startsWith("[")) {
                         progress.onProgress(line.take(60), percent)
                     }
                 }
             } catch (e: BootstrapException) {
-                failed.add(name)
-                reasons[name] = e.message ?: "unknown error"
+                failed[name] = e.message ?: "unknown error"
             }
         }
+        log.appendLine("failed: ${failed.keys.joinToString(", ").ifEmpty { "none" }}")
+
         if (!paths.bash.canExecute()) {
-            val own = reasons["bash"] ?: "bash is not installed"
-            val others = reasons.keys.filter { it != "bash" }
-            val more = if (others.isEmpty()) "" else "\nAlso failed: ${others.joinToString(", ")}"
-            throw BootstrapException("bash could not be installed:\n$own$more")
+            progress.onProgress("Checking the repository", -1)
+            val available = availableNames(tn, home, temp, log)
+            val lines = mutableListOf("bash could not be installed:", failed["bash"] ?: "bash is not installed")
+            if (available != null) {
+                val missing = BASE.filter { it !in available }
+                if (missing.isNotEmpty()) {
+                    lines.add("Not in the repository: ${missing.joinToString(", ")}")
+                }
+            }
+            val others = failed.keys.filter { it != "bash" }
+            if (others.isNotEmpty()) {
+                lines.add("Also failed: ${others.joinToString(", ")}")
+            }
+            throw BootstrapException(lines.joinToString("\n"))
         }
 
         progress.onProgress("Done", 100)
         paths.bootstrapMarker.writeText(
-            "kind=tn\ninstalled=${System.currentTimeMillis()}\nfailed=${failed.joinToString(",")}\n"
+            "kind=tn\ninstalled=${System.currentTimeMillis()}\nfailed=${failed.keys.joinToString(",")}\n"
         )
     }
 
-    private fun runTn(tn: File, args: List<String>, home: File, temp: File, onLine: (String) -> Unit) {
+    // The names of all packages in the active repositories, or null when tn cannot tell.
+    private fun availableNames(tn: File, home: File, temp: File, log: StringBuilder): Set<String>? = try {
+        runTn(tn, listOf("gp:available"), home, temp, log) { }
+            .mapNotNull { line -> line.substringBefore(' ').takeIf { NAME.matches(it) } }
+            .toSet()
+    } catch (e: BootstrapException) {
+        null
+    }
+
+    private fun runTn(
+        tn: File,
+        args: List<String>,
+        home: File,
+        temp: File,
+        log: StringBuilder,
+        onLine: (String) -> Unit
+    ): List<String> {
+        log.appendLine("$ tn ${args.joinToString(" ")}")
         val builder = ProcessBuilder(listOf(tn.path) + args)
         builder.directory(home)
         builder.redirectErrorStream(true)
@@ -109,31 +162,36 @@ class Bootstrapper(private val context: Context, private val paths: TermPaths) {
         val process = try {
             builder.start()
         } catch (e: IOException) {
-            throw BootstrapException("Unable to start tn: ${e.message}", e)
+            log.appendLine("  could not start: ${e.message}")
+            throw BootstrapException("Unable to start tn: ${e.message}", "", e)
         }
-        val tail = ArrayDeque<String>()
+        val lines = mutableListOf<String>()
         process.inputStream.bufferedReader().forEachLine { line ->
             val clean = line.trim()
             if (clean.isNotEmpty()) {
-                tail.addLast(clean.removePrefix("x ").take(160))
-                if (tail.size > 6) {
-                    tail.removeFirst()
-                }
+                lines.add(clean.take(300))
+                log.appendLine("  ${clean.take(300)}")
                 onLine(clean)
             }
         }
         if (!process.waitFor(30, TimeUnit.MINUTES)) {
             process.destroyForcibly()
+            log.appendLine("  timeout")
             throw BootstrapException("tn did not finish in time")
         }
         val code = process.exitValue()
+        log.appendLine("  exit code $code")
         if (code != 0) {
             val reason = if (code > 128) "tn was stopped by signal ${code - 128}" else "tn exited with code $code"
-            throw BootstrapException(tail.toList().takeLast(3).joinToString("\n").ifEmpty { reason })
+            val tail = lines.takeLast(3).joinToString("\n") { it.removePrefix("x ") }
+            throw BootstrapException(tail.ifEmpty { reason })
         }
+        return lines
     }
 
     private companion object {
+        val NAME = Regex("^[a-z0-9][a-z0-9+.-]*$")
+
         // Order matters a little: bash first, then what the user reaches for most.
         val BASE = listOf(
             "bash", "ncurses", "coreutils", "tar", "zlib", "bzip2", "xz-utils",

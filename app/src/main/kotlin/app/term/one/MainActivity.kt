@@ -539,6 +539,7 @@ class MainActivity : AppCompatActivity(),
         bootstrapView.showProgress("Preparing", -1)
         Thread({
             var failure: String? = null
+            var report = ""
             try {
                 Bootstrapper(applicationContext, paths).install(object : Bootstrapper.Progress {
                     override fun onProgress(stage: String, percent: Int) {
@@ -547,8 +548,10 @@ class MainActivity : AppCompatActivity(),
                 })
             } catch (e: BootstrapException) {
                 failure = e.message ?: "Bootstrap failed"
+                report = e.report
             }
             val message = failure
+            val details = report
             runOnUiThread {
                 bootstrapRunning = false
                 if (message == null) {
@@ -557,7 +560,7 @@ class MainActivity : AppCompatActivity(),
                     bootstrapView.visibility = View.GONE
                     createSession()
                 } else {
-                    bootstrapView.showError(message)
+                    bootstrapView.showFailure(message, details)
                 }
             }
         }, "term-bootstrap").apply {
